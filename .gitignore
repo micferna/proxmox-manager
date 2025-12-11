@@ -1,0 +1,107 @@
+# Rust build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Cargo
+# Note: Cargo.lock est gardé pour les binaires (bonne pratique)
+# Cargo.lock
+
+# Fichiers de configuration sensibles
+# Ne jamais commiter les fichiers de config avec des credentials
+**/config.toml
+**/*.env
+**/.env
+**/.env.local
+**/.env.*.local
+
+# Fichiers de configuration utilisateur (contiennent des tokens/secrets)
+~/.config/proxmox-manager/config.toml
+.config/proxmox-manager/config.toml
+
+# Fichiers IDE et éditeurs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+*.sublime-project
+*.sublime-workspace
+
+# Fichiers de débogage
+*.dSYM/
+*.su
+*.idb
+*.pdb
+
+# Fichiers de logs
+*.log
+logs/
+
+# Fichiers temporaires
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# Fichiers système
+Thumbs.db
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Desktop.ini
+
+# Fichiers de couverture de tests
+tarpaulin-report.html
+coverage/
+*.gcda
+*.gcno
+*.gcov
+
+# Fichiers de documentation générés
+doc/
+target/doc/
+
+# Fichiers de release
+*.tar.gz
+*.zip
+dist/
+release/
+
+# Fichiers de cache
+.cache/
+*.cache
+
+# Fichiers de compilation croisée
+**/*.a
+**/*.so
+**/*.dylib
+**/*.dll
+
+# Fichiers Rust spécifiques
+rust-toolchain.toml.bak
+
+# Fichiers de test
+*.test
+test-results/
+
+# Fichiers de profilage
+perf.data*
+flamegraph.svg
+
+# Fichiers de configuration locale (ne pas commiter)
+.local/
+local/
+
+# Fichiers de backup
+*.orig
+*.rej
+
+# Fichiers de métadonnées
+.metadata/
+.cursor/
+

@@ -1,0 +1,69 @@
+# Exemple de configuration Proxmox Manager
+# Copiez ce fichier vers ~/.config/proxmox-manager/config.toml et remplissez vos valeurs
+# Utilisez 'pvm init' pour créer automatiquement votre configuration
+
+[server]
+# Host Proxmox (IP ou hostname avec port)
+host = "192.168.1.100:8006"
+
+# Nom d'utilisateur
+username = "root"
+
+# Realm d'authentification (pam, pve, etc.)
+realm = "pam"
+
+# Token API (optionnel, alternative au mot de passe)
+# Format: user@realm!tokenid
+# token_id = "root@pam!my-token-id"
+# token_secret = "your-token-secret-here"
+
+# Vérifier le certificat SSL (recommandé pour la production)
+verify_ssl = false
+
+# Nœud par défaut (optionnel)
+# default_node = "pve"
+
+[defaults]
+# Stockage par défaut pour les nouvelles VMs
+storage = "local-lvm"
+
+# Bridge réseau par défaut
+bridge = "vmbr0"
+
+# VLAN par défaut (optionnel)
+# vlan = 100
+
+# Mémoire par défaut (MB)
+memory = 2048
+
+# Nombre de CPU par défaut
+cores = 2
+
+# Utilisateur cloud-init par défaut
+ci_user = "admin"
+
+# Serveurs DNS par défaut
+dns_servers = ["1.1.1.1", "8.8.8.8"]
+
+# Domaine de recherche (optionnel)
+# search_domain = "local"
+
+# Chemin vers la clé SSH publique par défaut
+ssh_key_path = "~/.ssh/id_rsa.pub"
+
+# Passerelle IPv4 par défaut (optionnel)
+# gateway4 = "192.168.1.1"
+
+# Passerelle IPv6 par défaut (optionnel)
+# gateway6 = "2001:db8::1"
+
+# IPs de failover disponibles
+# [[failover_ips]]
+# ip = "203.0.113.10/32"
+# mac = "00:11:22:33:44:55"
+# comment = "Production failover IP"
+
+# [[failover_ips]]
+# ip = "203.0.113.11/32"
+# comment = "Backup failover IP"
+

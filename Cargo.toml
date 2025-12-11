@@ -1,0 +1,70 @@
+[package]
+name = "proxmox-manager"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "GUI & CLI tool to manage Proxmox VE servers - VMs, cloning, cloud-init, VLANs, failover IPs"
+authors = ["OCB"]
+license = "MIT"
+
+[dependencies]
+# HTTP client
+reqwest = { version = "0.12", features = ["json", "cookies", "native-tls"] }
+
+# Async runtime
+tokio = { version = "1", features = ["full"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# CLI
+clap = { version = "4", features = ["derive", "env"] }
+dialoguer = "0.11"
+console = "0.15"
+indicatif = "0.17"
+
+# Config
+dirs = "6"
+toml = "0.8"
+
+# Utils
+anyhow = "1"
+thiserror = "2"
+rand = "0.9"
+uuid = { version = "1", features = ["v4"] }
+ipnetwork = "0.21"
+mac_address = "1"
+libc = "0.2"
+
+# Tables and display
+tabled = "0.17"
+colored = "3"
+terminal_size = "0.4"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Password input
+rpassword = "7"
+
+# Date/time for IP allocations
+chrono = { version = "0.4", features = ["serde"] }
+
+# GUI
+eframe = "0.30"
+egui = "0.30"
+egui_extras = { version = "0.30", features = ["image"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# Async channels for GUI
+poll-promise = { version = "0.3", features = ["tokio"] }
+
+[[bin]]
+name = "pvm"
+path = "src/main.rs"
+
+[[bin]]
+name = "pvm-gui"
+path = "src/gui/main.rs"
