@@ -24,6 +24,33 @@ pub enum View {
     Settings,
 }
 
+/// Status filter for VMs
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum StatusFilter {
+    #[default]
+    All,
+    Running,
+    Stopped,
+}
+
+/// Column to sort VMs by
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum SortColumn {
+    #[default]
+    Vmid,
+    Name,
+    Node,
+    Status,
+}
+
+/// Sort direction
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum SortDirection {
+    #[default]
+    Ascending,
+    Descending,
+}
+
 /// Dialog states
 #[derive(Default)]
 pub struct Dialogs {
@@ -138,8 +165,12 @@ pub struct ProxmoxApp {
 
     // Search/filter
     pub search_query: String,
-    pub filter_running: bool,
+    pub status_filter: StatusFilter,
     pub filter_templates: bool,
+
+    // Sorting
+    pub sort_column: SortColumn,
+    pub sort_direction: SortDirection,
 
     // Notifications
     pub notifications: Vec<Notification>,
@@ -235,8 +266,10 @@ impl ProxmoxApp {
             cloud_init_form: CloudInitForm::default(),
             network_form: NetworkForm::default(),
             search_query: String::new(),
-            filter_running: false,
+            status_filter: StatusFilter::All,
             filter_templates: false,
+            sort_column: SortColumn::Vmid,
+            sort_direction: SortDirection::Ascending,
             notifications: Vec::new(),
             status_message: None,
         }
@@ -473,9 +506,19 @@ impl ProxmoxApp {
                     }
                 }
 
-                // Running filter
-                if self.filter_running && vm.status != VmStatus::Running {
-                    return false;
+                // Status filter
+                match self.status_filter {
+                    StatusFilter::All => {}
+                    StatusFilter::Running => {
+                        if vm.status != VmStatus::Running {
+                            return false;
+                        }
+                    }
+                    StatusFilter::Stopped => {
+                        if vm.status != VmStatus::Stopped {
+                            return false;
+                        }
+                    }
                 }
 
                 // Templates filter
@@ -486,6 +529,127 @@ impl ProxmoxApp {
                 true
             })
             .collect()
+    }
+
+    /// Toggle sort column - if same column, reverse direction; if different, set ascending
+    pub fn toggle_sort(&mut self, column: SortColumn) {
+        if self.sort_column == column {
+            self.sort_direction = match self.sort_direction {
+                SortDirection::Ascending => SortDirection::Descending,
+                SortDirection::Descending => SortDirection::Ascending,
+            };
+        } else {
+            self.sort_column = column;
+            self.sort_direction = SortDirection::Ascending;
+        }
+    }
+
+    /// Track detected IPs that are not yet tracked (supports IPv4 and IPv6)
+    pub fn track_detected_ips(&mut self) {
+        use std::net::IpAddr;
+
+        let mut tracked_count = 0;
+        let mut skipped_count = 0;
+
+        for vm_ip in &self.vm_ips {
+            for ip_entry in &vm_ip.ips {
+                // Skip if already tracked
+                if self.ip_allocations.find_by_ip(ip_entry.ip).is_some() {
+                    continue;
+                }
+
+                // Try to find the matching pool with multiple strategies
+                let pool_name = if let Some(vlan) = ip_entry.vlan {
+                    // Strategy 1: Match by VLAN and IP range (IPv4 only)
+                    let by_vlan_and_range = if let IpAddr::V4(ipv4) = ip_entry.ip {
+                        self.network_pools.iter()
+                            .find(|p| p.vlan == vlan && p.is_in_range(ipv4))
+                            .map(|p| p.name.clone())
+                    } else {
+                        None
+                    };
+
+                    by_vlan_and_range
+                        // Strategy 2: Match by VLAN only (IP might be outside configured range or IPv6)
+                        .or_else(|| {
+                            self.network_pools.iter()
+                                .find(|p| p.vlan == vlan)
+                                .map(|p| p.name.clone())
+                        })
+                        // Strategy 3: Match by IP network (same /24 subnet, IPv4 only)
+                        .or_else(|| {
+                            if let IpAddr::V4(ipv4) = ip_entry.ip {
+                                let ip_octets = ipv4.octets();
+                                self.network_pools.iter()
+                                    .find(|p| {
+                                        let gw_octets = p.gateway.octets();
+                                        ip_octets[0] == gw_octets[0] &&
+                                        ip_octets[1] == gw_octets[1] &&
+                                        ip_octets[2] == gw_octets[2]
+                                    })
+                                    .map(|p| p.name.clone())
+                            } else {
+                                None
+                            }
+                        })
+                } else {
+                    // No VLAN - try to find by IP range or network
+                    let by_range = if let IpAddr::V4(ipv4) = ip_entry.ip {
+                        self.network_pools.iter()
+                            .find(|p| p.is_in_range(ipv4))
+                            .map(|p| p.name.clone())
+                    } else {
+                        None
+                    };
+
+                    by_range.or_else(|| {
+                        // Try matching by /24 subnet (IPv4 only)
+                        if let IpAddr::V4(ipv4) = ip_entry.ip {
+                            let ip_octets = ipv4.octets();
+                            self.network_pools.iter()
+                                .find(|p| {
+                                    let gw_octets = p.gateway.octets();
+                                    ip_octets[0] == gw_octets[0] &&
+                                    ip_octets[1] == gw_octets[1] &&
+                                    ip_octets[2] == gw_octets[2]
+                                })
+                                .map(|p| p.name.clone())
+                        } else {
+                            // For IPv6 without VLAN, use first pool if available
+                            self.network_pools.first().map(|p| p.name.clone())
+                        }
+                    })
+                };
+
+                if let Some(pool) = pool_name {
+                    // Add to allocations
+                    if self.ip_allocations.allocate(
+                        ip_entry.ip,
+                        vm_ip.vmid,
+                        &pool,
+                        vm_ip.vm_name.clone()
+                    ).is_ok() {
+                        tracked_count += 1;
+                    }
+                } else {
+                    skipped_count += 1;
+                }
+            }
+        }
+
+        if tracked_count > 0 || skipped_count > 0 {
+            if skipped_count > 0 {
+                self.add_notification(
+                    &format!("Tracked {} IP(s), {} skipped (no matching pool)", tracked_count, skipped_count),
+                    NotificationLevel::Warning
+                );
+            } else {
+                self.add_notification(
+                    &format!("Tracked {} new IP(s)", tracked_count),
+                    NotificationLevel::Success
+                );
+            }
+        }
     }
 }
 
@@ -532,9 +696,24 @@ impl eframe::App for ProxmoxApp {
 
                     ui.add_space(10.0);
 
-                    // Filters
-                    ui.checkbox(&mut self.filter_running, "Running");
-                    ui.checkbox(&mut self.filter_templates, "Templates");
+                    // Status filter dropdown
+                    ui.label(egui::RichText::new("Status:").color(Colors::TEXT_SECONDARY));
+                    egui::ComboBox::from_id_salt("status_filter")
+                        .selected_text(match self.status_filter {
+                            StatusFilter::All => "All",
+                            StatusFilter::Running => "Running",
+                            StatusFilter::Stopped => "Stopped",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.status_filter, StatusFilter::All, "All");
+                            ui.selectable_value(&mut self.status_filter, StatusFilter::Running, "Running");
+                            ui.selectable_value(&mut self.status_filter, StatusFilter::Stopped, "Stopped");
+                        });
+
+                    ui.add_space(10.0);
+
+                    // Templates filter
+                    ui.checkbox(&mut self.filter_templates, "Templates only");
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
@@ -586,11 +765,16 @@ impl eframe::App for ProxmoxApp {
 
                 if crate::theme::sidebar_item(ui, "🖥", "Virtual Machines", self.current_view == View::VmList).clicked() {
                     self.current_view = View::VmList;
+                    self.filter_templates = false;  // Reset filter when going to VM list
+                    self.selected_vm = None;  // Clear selection when switching views
+                    self.selected_vm_config = None;
                 }
 
                 if crate::theme::sidebar_item(ui, "📋", "Templates", self.current_view == View::Templates).clicked() {
                     self.current_view = View::Templates;
                     self.filter_templates = true;
+                    self.selected_vm = None;  // Clear selection when switching views
+                    self.selected_vm_config = None;
                 }
 
                 if crate::theme::sidebar_item(ui, "💾", "Storage", self.current_view == View::Storage).clicked() {
@@ -819,14 +1003,14 @@ impl ProxmoxApp {
 
     fn auto_create_pools_from_vlans(&mut self) {
         use std::collections::HashMap;
-        use std::net::Ipv4Addr;
+        use std::net::{IpAddr, Ipv4Addr};
 
-        // Group IPs by VLAN
+        // Group IPv4 IPs by VLAN (pools only support IPv4 ranges currently)
         let mut vlans: HashMap<u16, Vec<Ipv4Addr>> = HashMap::new();
         for vm in &self.vm_ips {
             for ip_entry in &vm.ips {
-                if let Some(vlan) = ip_entry.vlan {
-                    vlans.entry(vlan).or_default().push(ip_entry.ip);
+                if let (Some(vlan), IpAddr::V4(ipv4)) = (ip_entry.vlan, ip_entry.ip) {
+                    vlans.entry(vlan).or_default().push(ipv4);
                 }
             }
         }

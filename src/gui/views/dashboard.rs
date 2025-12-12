@@ -12,11 +12,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
         return;
     }
 
-    // Stats cards
-    let total_vms = app.vms.len();
-    let running = app.vms.iter().filter(|v| v.status == VmStatus::Running).count();
-    let stopped = app.vms.iter().filter(|v| v.status == VmStatus::Stopped).count();
+    // Stats cards - count VMs and templates separately
     let templates = app.vms.iter().filter(|v| v.template).count();
+    let total_vms = app.vms.iter().filter(|v| !v.template).count();  // Only real VMs
+    let running = app.vms.iter().filter(|v| v.status == VmStatus::Running && !v.template).count();
+    let stopped = app.vms.iter().filter(|v| v.status == VmStatus::Stopped && !v.template).count();
 
     ui.horizontal(|ui| {
         stat_card(ui, "Total VMs", &total_vms.to_string(), "🖥", Colors::INFO);
@@ -30,13 +30,29 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
 
     ui.add_space(24.0);
 
-    // Collect VM data for display
-    let recent_vms: Vec<_> = app.vms.iter().take(8).map(|vm| {
+    // Collect VM data for display (exclude templates from "Recent VMs")
+    // Sort by: running first, then by vmid (higher = more recent)
+    let mut recent_vms: Vec<_> = app.vms.iter()
+        .filter(|vm| !vm.template)  // Only real VMs, not templates
+        .collect::<Vec<_>>();
+
+    // Sort: running VMs first, then by vmid descending (newer VMs first)
+    recent_vms.sort_by(|a, b| {
+        let a_running = a.status == VmStatus::Running;
+        let b_running = b.status == VmStatus::Running;
+        match (a_running, b_running) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => b.vmid.cmp(&a.vmid),  // Higher vmid = more recent
+        }
+    });
+
+    let recent_vms: Vec<_> = recent_vms.iter().take(8).map(|vm| {
         (vm.vmid, vm.name.clone(), vm.node.clone(), vm.status.clone(), vm.template)
     }).collect();
 
     let running_vms: Vec<_> = app.vms.iter()
-        .filter(|v| v.status == VmStatus::Running)
+        .filter(|v| v.status == VmStatus::Running && !v.template)  // Exclude templates
         .take(5)
         .map(|vm| (vm.vmid, vm.name.clone()))
         .collect();

@@ -1,5 +1,5 @@
 use egui::{self, RichText};
-use crate::app::ProxmoxApp;
+use crate::app::{ProxmoxApp, SortColumn, SortDirection, View};
 use crate::theme::{self, Colors};
 use proxmox_manager::models::VmStatus;
 
@@ -12,7 +12,8 @@ const COL_STATE: f32 = 80.0;
 const COL_ACTIONS: f32 = 100.0;
 
 pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
-    let is_template_view = app.filter_templates;
+    // Use current_view to determine if we're in template mode, not filter_templates
+    let is_template_view = app.current_view == View::Templates;
     let title = if is_template_view { "Templates" } else { "Virtual Machines" };
 
     // Track actions
@@ -26,6 +27,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
     let mut show_create = false;
     let mut show_delete = false;
     let mut do_refresh = false;
+    let mut toggle_sort: Option<SortColumn> = None;
 
     ui.horizontal(|ui| {
         ui.heading(RichText::new(title).color(Colors::TEXT_PRIMARY));
@@ -54,9 +56,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
 
     // Collect filtered VMs data
     let search_query = app.search_query.to_lowercase();
-    let filter_running = app.filter_running;
+    let status_filter = app.status_filter.clone();
+    let sort_column = app.sort_column.clone();
+    let sort_direction = app.sort_direction.clone();
 
-    let filtered_vms: Vec<_> = app.vms.iter()
+    let mut filtered_vms: Vec<_> = app.vms.iter()
         .filter(|vm| {
             // For template view, show only templates. For VM view, show only non-templates
             if is_template_view != vm.template {
@@ -72,13 +76,52 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
                     return false;
                 }
             }
-            if filter_running && vm.status != VmStatus::Running {
-                return false;
+
+            // Status filter
+            match status_filter {
+                crate::app::StatusFilter::All => {}
+                crate::app::StatusFilter::Running => {
+                    if vm.status != VmStatus::Running {
+                        return false;
+                    }
+                }
+                crate::app::StatusFilter::Stopped => {
+                    if vm.status != VmStatus::Stopped {
+                        return false;
+                    }
+                }
             }
+
             true
         })
         .map(|vm| (vm.vmid, vm.name.clone(), vm.node.clone(), vm.status.clone(), vm.template))
         .collect();
+
+    // Sort by selected column
+    filtered_vms.sort_by(|a, b| {
+        let cmp = match sort_column {
+            SortColumn::Vmid => a.0.cmp(&b.0),
+            SortColumn::Name => {
+                let a_name = a.1.as_deref().unwrap_or("");
+                let b_name = b.1.as_deref().unwrap_or("");
+                a_name.to_lowercase().cmp(&b_name.to_lowercase())
+            }
+            SortColumn::Node => a.2.cmp(&b.2),
+            SortColumn::Status => {
+                let status_order = |s: &VmStatus| match s {
+                    VmStatus::Running => 0,
+                    VmStatus::Paused => 1,
+                    VmStatus::Stopped => 2,
+                    VmStatus::Unknown => 3,
+                };
+                status_order(&a.3).cmp(&status_order(&b.3))
+            }
+        };
+        match sort_direction {
+            SortDirection::Ascending => cmp,
+            SortDirection::Descending => cmp.reverse(),
+        }
+    });
 
     let selected_vm = app.selected_vm;
     let selected_vm_data = selected_vm.and_then(|vmid| {
@@ -96,25 +139,64 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
             egui::ScrollArea::vertical()
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
-                    // Table header
+                    // Table header - clickable for sorting
+                    let current_sort = sort_column.clone();
+                    let current_dir = sort_direction.clone();
+
                     egui::Frame::none()
                         .fill(Colors::BG_LIGHT)
                         .inner_margin(egui::Margin::symmetric(8.0, 8.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.add_sized([COL_STATUS, 18.0], egui::Label::new(""));
-                                ui.add_sized([COL_VMID, 18.0], egui::Label::new(
-                                    RichText::new("VMID").color(Colors::TEXT_SECONDARY).strong()
-                                ));
-                                ui.add_sized([COL_NAME, 18.0], egui::Label::new(
-                                    RichText::new("Name").color(Colors::TEXT_SECONDARY).strong()
-                                ));
-                                ui.add_sized([COL_NODE, 18.0], egui::Label::new(
-                                    RichText::new("Node").color(Colors::TEXT_SECONDARY).strong()
-                                ));
-                                ui.add_sized([COL_STATE, 18.0], egui::Label::new(
-                                    RichText::new("Status").color(Colors::TEXT_SECONDARY).strong()
-                                ));
+
+                                // VMID header - clickable
+                                let vmid_arrow = if current_sort == SortColumn::Vmid {
+                                    if current_dir == SortDirection::Ascending { " ▲" } else { " ▼" }
+                                } else { "" };
+                                if ui.add_sized([COL_VMID, 18.0], egui::Label::new(
+                                    RichText::new(format!("VMID{}", vmid_arrow))
+                                        .color(if current_sort == SortColumn::Vmid { Colors::ACCENT } else { Colors::TEXT_SECONDARY })
+                                        .strong()
+                                ).sense(egui::Sense::click())).clicked() {
+                                    toggle_sort = Some(SortColumn::Vmid);
+                                }
+
+                                // Name header - clickable
+                                let name_arrow = if current_sort == SortColumn::Name {
+                                    if current_dir == SortDirection::Ascending { " ▲" } else { " ▼" }
+                                } else { "" };
+                                if ui.add_sized([COL_NAME, 18.0], egui::Label::new(
+                                    RichText::new(format!("Name{}", name_arrow))
+                                        .color(if current_sort == SortColumn::Name { Colors::ACCENT } else { Colors::TEXT_SECONDARY })
+                                        .strong()
+                                ).sense(egui::Sense::click())).clicked() {
+                                    toggle_sort = Some(SortColumn::Name);
+                                }
+
+                                // Node header - clickable
+                                let node_arrow = if current_sort == SortColumn::Node {
+                                    if current_dir == SortDirection::Ascending { " ▲" } else { " ▼" }
+                                } else { "" };
+                                if ui.add_sized([COL_NODE, 18.0], egui::Label::new(
+                                    RichText::new(format!("Node{}", node_arrow))
+                                        .color(if current_sort == SortColumn::Node { Colors::ACCENT } else { Colors::TEXT_SECONDARY })
+                                        .strong()
+                                ).sense(egui::Sense::click())).clicked() {
+                                    toggle_sort = Some(SortColumn::Node);
+                                }
+
+                                // Status header - clickable
+                                let status_arrow = if current_sort == SortColumn::Status {
+                                    if current_dir == SortDirection::Ascending { " ▲" } else { " ▼" }
+                                } else { "" };
+                                if ui.add_sized([COL_STATE, 18.0], egui::Label::new(
+                                    RichText::new(format!("Status{}", status_arrow))
+                                        .color(if current_sort == SortColumn::Status { Colors::ACCENT } else { Colors::TEXT_SECONDARY })
+                                        .strong()
+                                ).sense(egui::Sense::click())).clicked() {
+                                    toggle_sort = Some(SortColumn::Status);
+                                }
                             });
                         });
 
@@ -416,6 +498,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
     }
     if show_delete {
         app.dialogs.show_confirm_delete = true;
+    }
+    if let Some(column) = toggle_sort {
+        app.toggle_sort(column);
     }
 }
 

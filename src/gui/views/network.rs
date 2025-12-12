@@ -2,7 +2,6 @@ use egui::{self, RichText};
 use std::sync::atomic::{AtomicU8, Ordering};
 use crate::app::ProxmoxApp;
 use crate::theme::{self, Colors};
-use proxmox_manager::api::{VmIpInfo, VmIpEntry};
 
 // Column widths for bridges table
 const COL_IFACE: f32 = 100.0;
@@ -63,12 +62,22 @@ pub fn show(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
     });
     ui.add_space(12.0);
 
+    // Use a temporary variable to determine which view to show
+    // This avoids borrow conflicts when show_ip_usage needs &mut app
     match current_tab {
-        0 => show_bridges(ui, app),
+        0 => show_bridges_view(ui, app),
         1 => show_ip_usage(ui, app),
-        2 => show_pools(ui, app),
-        _ => show_bridges(ui, app),
+        2 => show_pools_view(ui, app),
+        _ => show_bridges_view(ui, app),
     }
+}
+
+fn show_bridges_view(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
+    show_bridges(ui, app);
+}
+
+fn show_pools_view(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
+    show_pools(ui, app);
 }
 
 fn show_bridges(ui: &mut egui::Ui, app: &ProxmoxApp) {
@@ -229,7 +238,7 @@ fn show_bridges(ui: &mut egui::Ui, app: &ProxmoxApp) {
     });
 }
 
-fn show_ip_usage(ui: &mut egui::Ui, app: &ProxmoxApp) {
+fn show_ip_usage(ui: &mut egui::Ui, app: &mut ProxmoxApp) {
     if app.vm_ips.is_empty() && !app.loading_ips {
         theme::card_frame(ui, |ui| {
             ui.label(RichText::new("No IP configurations detected").color(Colors::TEXT_SECONDARY));
@@ -241,13 +250,33 @@ fn show_ip_usage(ui: &mut egui::Ui, app: &ProxmoxApp) {
 
     let total_ips: usize = app.vm_ips.iter().map(|vm| vm.ips.len()).sum();
     let vms_with_ips = app.vm_ips.len();
+    let tracked = app.ip_allocations.allocations.len();
 
-    let mut ips_by_vlan: std::collections::BTreeMap<Option<u16>, Vec<(&VmIpInfo, &VmIpEntry)>> = std::collections::BTreeMap::new();
-    for vm in &app.vm_ips {
-        for ip_entry in &vm.ips {
-            ips_by_vlan.entry(ip_entry.vlan).or_default().push((vm, ip_entry));
+    // Count untracked IPs
+    let untracked_count: usize = app.vm_ips.iter()
+        .flat_map(|vm| vm.ips.iter())
+        .filter(|ip_entry| app.ip_allocations.find_by_ip(ip_entry.ip).is_none())
+        .count();
+
+    // Collect data before borrowing for UI (supports both IPv4 and IPv6)
+    let ips_by_vlan: std::collections::BTreeMap<Option<u16>, Vec<(u32, Option<String>, std::net::IpAddr, String, String)>> = {
+        let mut map: std::collections::BTreeMap<Option<u16>, Vec<_>> = std::collections::BTreeMap::new();
+        for vm in &app.vm_ips {
+            for ip_entry in &vm.ips {
+                map.entry(ip_entry.vlan).or_default().push((
+                    vm.vmid,
+                    vm.vm_name.clone(),
+                    ip_entry.ip,
+                    ip_entry.interface.clone(),
+                    ip_entry.source.clone(),
+                ));
+            }
         }
-    }
+        map
+    };
+
+    let num_vlans = ips_by_vlan.len();
+    let mut do_track_all = false;
 
     ui.horizontal(|ui| {
         theme::card_frame(ui, |ui| {
@@ -265,16 +294,34 @@ fn show_ip_usage(ui: &mut egui::Ui, app: &ProxmoxApp) {
         theme::card_frame(ui, |ui| {
             ui.set_min_width(120.0);
             ui.label(RichText::new("VLANs").color(Colors::TEXT_SECONDARY).small());
-            ui.label(RichText::new(ips_by_vlan.len().to_string()).color(Colors::WARNING).size(24.0).strong());
+            ui.label(RichText::new(num_vlans.to_string()).color(Colors::WARNING).size(24.0).strong());
         });
 
-        let tracked = app.ip_allocations.allocations.len();
         theme::card_frame(ui, |ui| {
             ui.set_min_width(120.0);
             ui.label(RichText::new("Tracked").color(Colors::TEXT_SECONDARY).small());
             ui.label(RichText::new(tracked.to_string()).color(Colors::SUCCESS).size(24.0).strong());
         });
+
+        // Button to track untracked IPs
+        if untracked_count > 0 {
+            theme::card_frame(ui, |ui| {
+                ui.set_min_width(140.0);
+                ui.label(RichText::new("Untracked").color(Colors::TEXT_SECONDARY).small());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(untracked_count.to_string()).color(Colors::WARNING).size(24.0).strong());
+                    if theme::accent_button(ui, "Track All").clicked() {
+                        do_track_all = true;
+                    }
+                });
+            });
+        }
     });
+
+    // Process action after UI (before the scroll area that borrows app)
+    if do_track_all {
+        app.track_detected_ips();
+    }
 
     ui.add_space(16.0);
 
@@ -321,17 +368,19 @@ fn show_ip_usage(ui: &mut egui::Ui, app: &ProxmoxApp) {
 
                 ui.add_space(2.0);
 
-                for (vm, ip_entry) in ips {
+                for (vmid, vm_name, ip, interface, source) in ips {
+                    let is_tracked = app.ip_allocations.find_by_ip(*ip).is_some();
+
                     ui.horizontal(|ui| {
                         ui.add_sized([COL_IP, 18.0], egui::Label::new(
-                            RichText::new(ip_entry.ip.to_string()).color(Colors::TEXT_PRIMARY).strong()
+                            RichText::new(ip.to_string()).color(Colors::TEXT_PRIMARY).strong()
                         ));
 
                         ui.add_sized([COL_VMID, 18.0], egui::Label::new(
-                            RichText::new(vm.vmid.to_string()).color(Colors::INFO)
+                            RichText::new(vmid.to_string()).color(Colors::INFO)
                         ));
 
-                        let name = vm.vm_name.as_deref().unwrap_or("-");
+                        let name = vm_name.as_deref().unwrap_or("-");
                         let name_display = if name.len() > 18 {
                             format!("{}...", &name[..15])
                         } else {
@@ -342,14 +391,13 @@ fn show_ip_usage(ui: &mut egui::Ui, app: &ProxmoxApp) {
                         ));
 
                         ui.add_sized([COL_IFACE_IP, 18.0], egui::Label::new(
-                            RichText::new(&ip_entry.interface).color(Colors::TEXT_MUTED).small()
+                            RichText::new(interface).color(Colors::TEXT_MUTED).small()
                         ));
 
                         ui.add_sized([COL_SOURCE, 18.0], egui::Label::new(
-                            RichText::new(&ip_entry.source).color(Colors::TEXT_MUTED).small()
+                            RichText::new(source).color(Colors::TEXT_MUTED).small()
                         ));
 
-                        let is_tracked = app.ip_allocations.find_by_ip(ip_entry.ip).is_some();
                         ui.add_sized([COL_TRACKED, 18.0], |ui: &mut egui::Ui| {
                             if is_tracked {
                                 theme::status_dot(ui, Colors::SUCCESS, "Tracked");
@@ -492,17 +540,21 @@ fn show_pools(ui: &mut egui::Ui, app: &ProxmoxApp) {
 
                 if !allocated_in_pool.is_empty() {
                     ui.add_space(4.0);
-                    ui.collapsing(RichText::new(format!("Allocations ({})", allocated_count)).color(Colors::TEXT_SECONDARY), |ui| {
-                        for allocation in app.ip_allocations.find_by_pool(&pool.name) {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(allocation.ip.to_string()).color(Colors::TEXT_PRIMARY).monospace());
-                                ui.label(RichText::new(format!("VM {}", allocation.vmid)).color(Colors::INFO));
-                                if let Some(ref name) = allocation.vm_name {
-                                    ui.label(RichText::new(format!("({})", name)).color(Colors::TEXT_MUTED));
-                                }
-                            });
-                        }
-                    });
+                    // Use unique ID based on pool name to avoid ID collisions
+                    let collapsing_id = ui.make_persistent_id(format!("allocations_{}", pool.name));
+                    egui::CollapsingHeader::new(RichText::new(format!("Allocations ({})", allocated_count)).color(Colors::TEXT_SECONDARY))
+                        .id_salt(collapsing_id)
+                        .show(ui, |ui| {
+                            for allocation in app.ip_allocations.find_by_pool(&pool.name) {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(allocation.ip.to_string()).color(Colors::TEXT_PRIMARY).monospace());
+                                    ui.label(RichText::new(format!("VM {}", allocation.vmid)).color(Colors::INFO));
+                                    if let Some(ref name) = allocation.vm_name {
+                                        ui.label(RichText::new(format!("({})", name)).color(Colors::TEXT_MUTED));
+                                    }
+                                });
+                            }
+                        });
                 }
 
                 if let Some(ref desc) = pool.description {

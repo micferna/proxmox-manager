@@ -331,10 +331,14 @@ async fn run_clone(
             .context("Failed to acquire IP allocation lock")?;
 
         // Scan Proxmox for actually used IPs (not just tracked)
+        // Filter to only IPv4 addresses since pools only support IPv4 ranges
         let vm_ips = client.scan_vm_ips().await.unwrap_or_default();
         let detected_ips: std::collections::HashSet<std::net::Ipv4Addr> = vm_ips
             .iter()
-            .flat_map(|v| v.ips.iter().map(|e| e.ip))
+            .flat_map(|v| v.ips.iter().filter_map(|e| match e.ip {
+                std::net::IpAddr::V4(ipv4) => Some(ipv4),
+                std::net::IpAddr::V6(_) => None,
+            }))
             .collect();
 
         // Load tracked allocations
@@ -354,7 +358,7 @@ async fn run_clone(
 
         // Combine tracked and detected IPs
         let mut all_used_ips: std::collections::HashSet<std::net::Ipv4Addr> = allocations
-            .allocated_ips_for_pool(&pool_name)
+            .allocated_ipv4_for_pool(&pool_name)
             .into_iter()
             .collect();
         all_used_ips.extend(detected_ips.iter().filter(|ip| pool.is_in_range(**ip)));
@@ -374,7 +378,7 @@ async fn run_clone(
         }
 
         // Allocate the IP
-        allocations.allocate(next_ip, target_vmid, &pool_name, options.name.clone())?;
+        allocations.allocate_v4(next_ip, target_vmid, &pool_name, options.name.clone())?;
 
         // Configure cloud-init with the allocated IP
         let prefix = pool.prefix_len()?;
@@ -1106,7 +1110,7 @@ async fn run_pool(client: &api::ProxmoxClient, config: &AppConfig, cmd: PoolComm
 
             for pool in &config.network_pools {
                 let allocations = models::IpAllocations::load()?;
-                let allocated = allocations.allocated_ips_for_pool(&pool.name);
+                let allocated = allocations.allocated_ipv4_for_pool(&pool.name);
                 let available = pool.available_ips(&allocated).len();
                 let total = pool.total_ips() - pool.reserved_count();
 
@@ -1142,13 +1146,18 @@ async fn run_pool(client: &api::ProxmoxClient, config: &AppConfig, cmd: PoolComm
             let vm_ips = client.scan_vm_ips().await.unwrap_or_default();
             spinner.finish_and_clear();
 
-            // Filter IPs in this pool's VLAN and range
+            // Filter IPv4 IPs in this pool's VLAN and range
             let detected_in_pool: Vec<_> = vm_ips
                 .iter()
                 .flat_map(|v| {
                     v.ips.iter().filter_map(|e| {
-                        if pool.is_in_range(e.ip) || e.vlan == Some(pool.vlan) {
-                            Some((e.ip, v.vmid, v.vm_name.clone(), e.vlan))
+                        // Only consider IPv4 addresses for pool matching
+                        if let std::net::IpAddr::V4(ipv4) = e.ip {
+                            if pool.is_in_range(ipv4) || e.vlan == Some(pool.vlan) {
+                                Some((ipv4, v.vmid, v.vm_name.clone(), e.vlan))
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -1170,10 +1179,13 @@ async fn run_pool(client: &api::ProxmoxClient, config: &AppConfig, cmd: PoolComm
 
             let pool_allocations = allocations.find_by_pool(&pool.name);
 
-            // Combine all used IPs
+            // Combine all used IPv4 IPs
             let mut all_used: std::collections::HashSet<Ipv4Addr> = pool_allocations
                 .iter()
-                .map(|a| a.ip)
+                .filter_map(|a| match a.ip {
+                    std::net::IpAddr::V4(ipv4) => Some(ipv4),
+                    std::net::IpAddr::V6(_) => None,
+                })
                 .collect();
             all_used.extend(detected_in_pool.iter().map(|(ip, _, _, _)| *ip));
             let all_used_vec: Vec<_> = all_used.iter().copied().collect();
@@ -1232,7 +1244,7 @@ async fn run_pool(client: &api::ProxmoxClient, config: &AppConfig, cmd: PoolComm
             // Show untracked IPs detected on Proxmox
             let untracked: Vec<_> = detected_in_pool
                 .iter()
-                .filter(|(ip, _, _, _)| !allocations.is_ip_allocated(*ip))
+                .filter(|(ip, _, _, _)| !allocations.is_ip_allocated(std::net::IpAddr::V4(*ip)))
                 .collect();
 
             if !untracked.is_empty() {
@@ -1330,7 +1342,7 @@ async fn run_pool(client: &api::ProxmoxClient, config: &AppConfig, cmd: PoolComm
                 .ok_or_else(|| anyhow::anyhow!("Pool '{}' not found", name))?;
 
             let allocations = models::IpAllocations::load()?;
-            let allocated_ips = allocations.allocated_ips_for_pool(&pool.name);
+            let allocated_ips = allocations.allocated_ipv4_for_pool(&pool.name);
             let available = pool.available_ips(&allocated_ips);
 
             println!(
@@ -1512,7 +1524,7 @@ async fn run_ip(
                 anyhow::bail!("VM {} already has an IP allocation. Release it first.", vmid);
             }
 
-            let allocated_ips = allocations.allocated_ips_for_pool(&pool);
+            let allocated_ips = allocations.allocated_ipv4_for_pool(&pool);
 
             let ip_to_allocate = if let Some(ip_str) = ip {
                 let ip_addr = Ipv4Addr::from_str(&ip_str)?;
@@ -1539,7 +1551,7 @@ async fn run_ip(
                 .and_then(|vms| vms.iter().find(|v| v.vmid == vmid))
                 .and_then(|v| v.name.clone());
 
-            allocations.allocate(ip_to_allocate, vmid, &pool, vm_name)?;
+            allocations.allocate_v4(ip_to_allocate, vmid, &pool, vm_name)?;
 
             success(&format!(
                 "Allocated {} to VM {} from pool '{}'",

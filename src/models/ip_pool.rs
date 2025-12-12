@@ -1,4 +1,4 @@
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::fs::{File, OpenOptions};
@@ -229,11 +229,12 @@ impl NetworkPool {
     }
 }
 
-/// IP allocation record
+/// IP allocation record (supports both IPv4 and IPv6)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IpAllocation {
-    /// Allocated IP address
-    pub ip: Ipv4Addr,
+    /// Allocated IP address (IPv4 or IPv6)
+    #[serde(with = "ip_addr_serde")]
+    pub ip: IpAddr,
 
     /// VM ID that owns this IP
     pub vmid: u32,
@@ -249,6 +250,28 @@ pub struct IpAllocation {
 
     /// Optional comment
     pub comment: Option<String>,
+}
+
+/// Custom serde for IpAddr to handle both IPv4 and IPv6
+mod ip_addr_serde {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::net::IpAddr;
+    use std::str::FromStr;
+
+    pub fn serialize<S>(ip: &IpAddr, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        ip.to_string().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<IpAddr, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let s = String::deserialize(deserializer)?;
+        IpAddr::from_str(&s).map_err(serde::de::Error::custom)
+    }
 }
 
 /// IP allocations storage
@@ -294,8 +317,8 @@ impl IpAllocations {
         Ok(config_dir.join("proxmox-manager").join("ip_allocations.toml"))
     }
 
-    /// Find allocation by IP
-    pub fn find_by_ip(&self, ip: Ipv4Addr) -> Option<&IpAllocation> {
+    /// Find allocation by IP (supports both IPv4 and IPv6)
+    pub fn find_by_ip(&self, ip: IpAddr) -> Option<&IpAllocation> {
         self.allocations.iter().find(|a| a.ip == ip)
     }
 
@@ -309,8 +332,8 @@ impl IpAllocations {
         self.allocations.iter().filter(|a| a.pool == pool).collect()
     }
 
-    /// Get all allocated IPs for a pool
-    pub fn allocated_ips_for_pool(&self, pool: &str) -> Vec<Ipv4Addr> {
+    /// Get all allocated IPs for a pool (supports both IPv4 and IPv6)
+    pub fn allocated_ips_for_pool(&self, pool: &str) -> Vec<IpAddr> {
         self.allocations
             .iter()
             .filter(|a| a.pool == pool)
@@ -318,8 +341,8 @@ impl IpAllocations {
             .collect()
     }
 
-    /// Allocate an IP to a VM
-    pub fn allocate(&mut self, ip: Ipv4Addr, vmid: u32, pool: &str, vm_name: Option<String>) -> Result<()> {
+    /// Allocate an IP to a VM (supports both IPv4 and IPv6)
+    pub fn allocate(&mut self, ip: IpAddr, vmid: u32, pool: &str, vm_name: Option<String>) -> Result<()> {
         // Check if IP is already allocated
         if self.find_by_ip(ip).is_some() {
             anyhow::bail!("IP {} is already allocated", ip);
@@ -349,8 +372,8 @@ impl IpAllocations {
         }
     }
 
-    /// Release an IP allocation by IP
-    pub fn release_by_ip(&mut self, ip: Ipv4Addr) -> Result<Option<IpAllocation>> {
+    /// Release an IP allocation by IP (supports both IPv4 and IPv6)
+    pub fn release_by_ip(&mut self, ip: IpAddr) -> Result<Option<IpAllocation>> {
         if let Some(pos) = self.allocations.iter().position(|a| a.ip == ip) {
             let allocation = self.allocations.remove(pos);
             self.save()?;
@@ -386,9 +409,33 @@ impl IpAllocations {
         Ok(orphaned)
     }
 
-    /// Check if an IP is allocated (regardless of pool)
-    pub fn is_ip_allocated(&self, ip: Ipv4Addr) -> bool {
+    /// Check if an IP is allocated (regardless of pool, supports both IPv4 and IPv6)
+    pub fn is_ip_allocated(&self, ip: IpAddr) -> bool {
         self.allocations.iter().any(|a| a.ip == ip)
+    }
+
+    // ========== IPv4-specific helper methods for CLI compatibility ==========
+
+    /// Find allocation by IPv4 address
+    pub fn find_by_ipv4(&self, ip: Ipv4Addr) -> Option<&IpAllocation> {
+        self.find_by_ip(IpAddr::V4(ip))
+    }
+
+    /// Get all allocated IPv4 IPs for a pool (for pool range calculations)
+    pub fn allocated_ipv4_for_pool(&self, pool: &str) -> Vec<Ipv4Addr> {
+        self.allocations
+            .iter()
+            .filter(|a| a.pool == pool)
+            .filter_map(|a| match a.ip {
+                IpAddr::V4(ipv4) => Some(ipv4),
+                IpAddr::V6(_) => None,
+            })
+            .collect()
+    }
+
+    /// Allocate an IPv4 to a VM (convenience method for pools that only support IPv4)
+    pub fn allocate_v4(&mut self, ip: Ipv4Addr, vmid: u32, pool: &str, vm_name: Option<String>) -> Result<()> {
+        self.allocate(IpAddr::V4(ip), vmid, pool, vm_name)
     }
 }
 
@@ -396,10 +443,10 @@ impl IpAllocations {
 // DETECTED IPS - IPs discovered from Proxmox VM configurations
 // ============================================================================
 
-/// An IP detected from a VM's cloud-init or network configuration
+/// An IP detected from a VM's cloud-init or network configuration (supports IPv4 and IPv6)
 #[derive(Debug, Clone)]
 pub struct DetectedIp {
-    pub ip: Ipv4Addr,
+    pub ip: IpAddr,
     pub vmid: u32,
     pub vm_name: Option<String>,
     pub vlan: Option<u16>,
@@ -433,18 +480,18 @@ pub struct IpScanResult {
     pub untracked: Vec<DetectedIp>,
 }
 
-/// An IP conflict detected
+/// An IP conflict detected (supports IPv4 and IPv6)
 #[derive(Debug, Clone)]
 pub struct IpConflict {
-    pub ip: Ipv4Addr,
+    pub ip: IpAddr,
     pub description: String,
     pub vmids: Vec<u32>,
 }
 
 impl IpScanResult {
     /// Get all IPs that are in use (detected + tracked, deduplicated)
-    pub fn all_used_ips(&self) -> Vec<Ipv4Addr> {
-        let mut ips: std::collections::HashSet<Ipv4Addr> = std::collections::HashSet::new();
+    pub fn all_used_ips(&self) -> Vec<IpAddr> {
+        let mut ips: std::collections::HashSet<IpAddr> = std::collections::HashSet::new();
 
         for detected in &self.detected_ips {
             ips.insert(detected.ip);
@@ -482,7 +529,7 @@ impl IpScanResult {
     }
 }
 
-/// Helper to parse IP from cloud-init ipconfig string
+/// Helper to parse IPv4 from cloud-init ipconfig string
 /// Format: "ip=192.168.1.100/24,gw=192.168.1.1"
 pub fn parse_ip_from_ipconfig(ipconfig: &str) -> Option<Ipv4Addr> {
     for part in ipconfig.split(',') {
@@ -497,6 +544,41 @@ pub fn parse_ip_from_ipconfig(ipconfig: &str) -> Option<Ipv4Addr> {
         }
     }
     None
+}
+
+/// Helper to parse IPv6 from cloud-init ipconfig string
+/// Format: "ip6=2001:db8::1/64,gw6=2001:db8::ffff"
+pub fn parse_ipv6_from_ipconfig(ipconfig: &str) -> Option<Ipv6Addr> {
+    for part in ipconfig.split(',') {
+        if let Some(value) = part.strip_prefix("ip6=") {
+            // Handle "dhcp" or "auto" case
+            if value == "dhcp" || value == "auto" {
+                return None;
+            }
+            // Parse "2001:db8::1/64" format
+            let ip_str = value.split('/').next()?;
+            return Ipv6Addr::from_str(ip_str).ok();
+        }
+    }
+    None
+}
+
+/// Helper to parse any IP (IPv4 or IPv6) from cloud-init ipconfig string
+/// Returns a vector of IpAddr (can contain both IPv4 and IPv6)
+pub fn parse_all_ips_from_ipconfig(ipconfig: &str) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+
+    // Try to parse IPv4
+    if let Some(ipv4) = parse_ip_from_ipconfig(ipconfig) {
+        ips.push(IpAddr::V4(ipv4));
+    }
+
+    // Try to parse IPv6
+    if let Some(ipv6) = parse_ipv6_from_ipconfig(ipconfig) {
+        ips.push(IpAddr::V6(ipv6));
+    }
+
+    ips
 }
 
 /// Helper to extract VLAN tag from network config string

@@ -687,6 +687,7 @@ impl ProxmoxClient {
 
     /// Scan all VMs for IP configurations
     /// Returns detected IPs from cloud-init configs and network interfaces
+    /// Supports both IPv4 and IPv6 addresses
     pub async fn scan_vm_ips(&self) -> Result<Vec<VmIpInfo>, ApiError> {
         let vms = self.get_all_vms().await?;
         let mut results = Vec::new();
@@ -705,20 +706,22 @@ impl ProxmoxClient {
                         ips: Vec::new(),
                     };
 
-                    // Extract IPs from cloud-init ipconfig
+                    // Extract IPs from cloud-init ipconfig (supports both IPv4 and IPv6)
                     for (iface_name, ip_config_str) in config.get_ip_configs() {
-                        if let Some(ip) = crate::models::parse_ip_from_ipconfig(&ip_config_str) {
-                            // Find corresponding network interface for VLAN
-                            let iface_num = iface_name.trim_start_matches("ipconfig");
-                            let net_key = format!("net{}", iface_num);
-                            let vlan = config.get_network_interfaces()
-                                .iter()
-                                .find(|(k, _)| k == &net_key)
-                                .and_then(|(_, v)| crate::models::parse_vlan_from_net_config(v));
+                        // Find corresponding network interface for VLAN
+                        let iface_num = iface_name.trim_start_matches("ipconfig");
+                        let net_key = format!("net{}", iface_num);
+                        let vlan = config.get_network_interfaces()
+                            .iter()
+                            .find(|(k, _)| k == &net_key)
+                            .and_then(|(_, v)| crate::models::parse_vlan_from_net_config(v));
 
+                        // Parse all IPs (IPv4 and IPv6) from the config
+                        let ips = crate::models::parse_all_ips_from_ipconfig(&ip_config_str);
+                        for ip in ips {
                             vm_info.ips.push(VmIpEntry {
                                 ip,
-                                interface: iface_name,
+                                interface: iface_name.clone(),
                                 vlan,
                                 source: "cloud-init".to_string(),
                             });
@@ -749,10 +752,10 @@ pub struct VmIpInfo {
     pub ips: Vec<VmIpEntry>,
 }
 
-/// A single IP entry detected on a VM
+/// A single IP entry detected on a VM (supports both IPv4 and IPv6)
 #[derive(Debug, Clone)]
 pub struct VmIpEntry {
-    pub ip: std::net::Ipv4Addr,
+    pub ip: std::net::IpAddr,
     pub interface: String,
     pub vlan: Option<u16>,
     pub source: String,
